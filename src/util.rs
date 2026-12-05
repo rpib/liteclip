@@ -398,8 +398,14 @@ pub fn beep(kind: &str) {
     static SOUNDS: OnceLock<[Vec<u8>; 4]> = OnceLock::new();
     let s = SOUNDS.get_or_init(|| {
         [
-            // saved: bright rising major-third + fifth (E6 -> G#6 -> B6), quick and airy
-            chime(&[(1318.5, 0.0, 180.0, 0.8), (1661.2, 70.0, 200.0, 0.7), (1975.5, 140.0, 320.0, 0.6)], 650.0),
+            // saved: the stock Windows notification sound (smooth, matches the system);
+            // falls back to a synthesized chime if the file isn't there
+            std::fs::read(r"C:\Windows\Media\Windows Notify System Generic.wav")
+                .ok()
+                .filter(|d| d.starts_with(b"RIFF"))
+                .unwrap_or_else(|| {
+                    chime(&[(1318.5, 0.0, 180.0, 0.8), (1661.2, 70.0, 200.0, 0.7), (1975.5, 140.0, 320.0, 0.6)], 650.0)
+                }),
             // on: soft rising fifth (A5 -> E6)
             chime(&[(880.0, 0.0, 160.0, 0.8), (1318.5, 90.0, 300.0, 0.7)], 550.0),
             // off: soft falling fifth (E6 -> A5)
