@@ -1,0 +1,82 @@
+# LiteClip
+
+A tiny, fast instant-replay recorder for Windows. ShadowPlay-style clipping without the overlay or the bloat.
+
+- **Instant replay**: always keeps the last N seconds (default 2 min); one key saves it
+- **Recording**: start/stop with one key
+- **Screenshots**: PNG or JPG of the monitor your game is on
+- **4 audio tracks per clip**: Mix, Desktop/Game, Microphone, Voice chat (Discord split out automatically)
+- **Rebindable hotkeys** for every action, which also work while Settings is open
+- Tray icon + small native settings window, soft notification chimes
+
+## Why it's light
+
+| | LiteClip |
+|---|---|
+| App RAM | ~18–22 MB (≈7 MB private) |
+| App CPU while recording | ~0.07 % |
+| Capture + encode | on the GPU (Desktop Duplication + NVENC / AMF / QuickSync) |
+| Install | one ~0.9 MB exe, no runtime |
+
+- Screen capture and encoding never touch the CPU at native resolution (`ddagrab` → hardware encoder).
+- The replay buffer is **2-second chunks on disk**, not RAM; old chunks are deleted automatically.
+- Saving a clip is a **stream copy** (no re-encode), so it takes about as long as copying the file.
+- Audio is captured with WASAPI, including **per-process loopback** (Windows 10 2004+). That's how the voice-chat app (Discord) gets its own track, separate from game audio.
+- If LiteClip exits or crashes, a Windows Job Object kills its FFmpeg, so encoders are never left running.
+
+## Requirements
+
+- Windows 10 2004+ or Windows 11, x64
+- FFmpeg 6+ full build (needs `ddagrab`): `winget install Gyan.FFmpeg`
+  (LiteClip finds it on PATH, next to the exe, or in the winget install folder; or set the path in Settings)
+- NVIDIA, AMD or Intel GPU recommended (CPU encoding works but is heavy)
+
+## Use
+
+Run `LiteClip.exe`. It sits in the tray (grey = idle, green = replay on, red = recording).
+Double-click the tray icon (or run the exe again) to open Settings.
+
+| Action | Default hotkey |
+|---|---|
+| Save instant replay | Alt+F10 |
+| Instant replay on/off | Alt+Shift+F10 |
+| Start/stop recording | Alt+F9 |
+| Screenshot | Alt+F1 |
+
+> The NVIDIA overlay uses the same defaults. Either turn off NVIDIA's in-game overlay or pick other keys in Settings.
+
+Clips go to `Videos\LiteClip\<game>\`. Settings and the log live in `%LOCALAPPDATA%\LiteClip\`.
+
+**Tips**
+- Keep resolution on **Native** for zero CPU cost. Downscaling falls back to CPU when FFmpeg's D3D11 scaler can't be used.
+- H.264 plays everywhere (Discord embeds); HEVC/AV1 make smaller files.
+- Screenshots of games in old exclusive-fullscreen mode can come out black; borderless/windowed is fine.
+
+## Build
+
+Rust (GNU toolchain) + MinGW:
+
+```powershell
+winget install Rustlang.Rustup
+rustup default stable-x86_64-pc-windows-gnu
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+.\build.ps1          # -> LiteClip.exe
+cargo test --release # unit tests (needs the same PATH as build.ps1)
+```
+
+The MSVC toolchain works too (`cargo build --release`); `build.rs` embeds the manifest for both.
+
+## Layout
+
+| File | What |
+|---|---|
+| `src/main.rs` | tray, hotkeys, events, screenshots |
+| `src/recorder.rs` | FFmpeg pipeline, replay buffer, saving |
+| `src/audio.rs` | WASAPI capture, process loopback, mixer |
+| `src/settings.rs` | native settings window |
+| `src/config.rs` | settings file |
+| `src/util.rs` | helpers, hotkey parsing, chimes |
+
+## License
+
+MIT, see [LICENSE](LICENSE).
