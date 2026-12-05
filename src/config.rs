@@ -43,10 +43,10 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            hotkey_save_replay: "Alt+F10".into(),
-            hotkey_toggle_replay: "Alt+Shift+F10".into(),
-            hotkey_record: "Alt+F9".into(),
-            hotkey_screenshot: "Alt+F1".into(),
+            hotkey_save_replay: "Ctrl+F12".into(),
+            hotkey_toggle_replay: "Ctrl+F11".into(),
+            hotkey_record: "Ctrl+F10".into(),
+            hotkey_screenshot: "Ctrl+F9".into(),
             replay_enabled: true,
             replay_seconds: 120,
             monitor: -1,

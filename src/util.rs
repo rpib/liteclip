@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -343,85 +343,39 @@ pub fn format_hotkey(mods: u32, vk: u32) -> String {
     parts.join("+")
 }
 
-// ---------------- chimes (synthesized once, played async from memory) ----------------
+// ---------------- sounds: the stock Windows sounds, loaded once, played async from memory ----------------
 
-/// Soft bell-like chime: each note = sine + a little 2nd/3rd harmonic that fades faster,
-/// smooth 12 ms attack, exponential ring-out, overlapping notes, raised-cosine tail.
-/// `notes` = (frequency Hz, start ms, decay time-constant ms, level 0..1).
-fn chime(notes: &[(f32, f32, f32, f32)], total_ms: f32) -> Vec<u8> {
-    const RATE: u32 = 44100;
-    let n = (RATE as f32 * total_ms / 1000.0) as usize;
-    let mut buf = vec![0f32; n];
-    let tau = std::f32::consts::TAU;
-    for &(hz, start_ms, decay_ms, level) in notes {
-        let s0 = (RATE as f32 * start_ms / 1000.0) as usize;
-        let decay = decay_ms / 1000.0;
-        for (i, out) in buf.iter_mut().enumerate().skip(s0) {
-            let t = (i - s0) as f32 / RATE as f32;
-            let attack = if t < 0.012 { 0.5 - 0.5 * (std::f32::consts::PI * t / 0.012).cos() } else { 1.0 };
-            let env = attack * (-t / decay).exp();
-            let x = tau * hz * t;
-            let tone = x.sin() + 0.18 * (2.0 * x).sin() * (-t / (decay * 0.4)).exp()
-                + 0.06 * (3.0 * x).sin() * (-t / (decay * 0.25)).exp();
-            *out += tone * env * level;
-        }
-    }
-    // gentle fade over the last 40 ms so nothing clicks
-    let tail = (RATE as f32 * 0.04) as usize;
-    for k in 0..tail.min(n) {
-        buf[n - 1 - k] *= 0.5 - 0.5 * (std::f32::consts::PI * k as f32 / tail as f32).cos();
-    }
-    let peak = buf.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
-    let gain = 0.22 / peak; // quiet: ~-13 dBFS peak
-    let samples: Vec<i16> = buf.iter().map(|v| (v * gain * 32767.0) as i16).collect();
-    let bytes = (samples.len() * 2) as u32;
-    let mut w = Vec::with_capacity(44 + bytes as usize);
-    w.extend_from_slice(b"RIFF");
-    w.extend_from_slice(&(36 + bytes).to_le_bytes());
-    w.extend_from_slice(b"WAVEfmt ");
-    w.extend_from_slice(&16u32.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes());
-    w.extend_from_slice(&RATE.to_le_bytes());
-    w.extend_from_slice(&(RATE * 2).to_le_bytes());
-    w.extend_from_slice(&2u16.to_le_bytes());
-    w.extend_from_slice(&16u16.to_le_bytes());
-    w.extend_from_slice(b"data");
-    w.extend_from_slice(&bytes.to_le_bytes());
-    for s in samples {
-        w.extend_from_slice(&s.to_le_bytes());
-    }
-    w
-}
-
+/// Plays a standard Windows sound for `kind` ("ok" saved, "on", "off", "err"). If the file is
+/// missing it falls back to the system default beep.
 pub fn beep(kind: &str) {
-    static SOUNDS: OnceLock<[Vec<u8>; 4]> = OnceLock::new();
+    const FILES: [&str; 4] = [
+        "Windows Notify System Generic.wav", // saved
+        "Speech On.wav",                     // replay / recording on
+        "Speech Off.wav",                    // replay / recording off
+        "Windows Exclamation.wav",           // error
+    ];
+    static SOUNDS: OnceLock<[Option<Vec<u8>>; 4]> = OnceLock::new();
     let s = SOUNDS.get_or_init(|| {
-        [
-            // saved: the stock Windows notification sound (smooth, matches the system);
-            // falls back to a synthesized chime if the file isn't there
-            std::fs::read(r"C:\Windows\Media\Windows Notify System Generic.wav")
-                .ok()
-                .filter(|d| d.starts_with(b"RIFF"))
-                .unwrap_or_else(|| {
-                    chime(&[(1318.5, 0.0, 180.0, 0.8), (1661.2, 70.0, 200.0, 0.7), (1975.5, 140.0, 320.0, 0.6)], 650.0)
-                }),
-            // on: soft rising fifth (A5 -> E6)
-            chime(&[(880.0, 0.0, 160.0, 0.8), (1318.5, 90.0, 300.0, 0.7)], 550.0),
-            // off: soft falling fifth (E6 -> A5)
-            chime(&[(1318.5, 0.0, 160.0, 0.7), (880.0, 90.0, 300.0, 0.8)], 550.0),
-            // error: low, muted minor-second dip (A4 -> G#4)
-            chime(&[(440.0, 0.0, 140.0, 0.8), (415.3, 110.0, 220.0, 0.8)], 550.0),
-        ]
+        let dir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        FILES.map(|f| {
+            std::fs::read(Path::new(&dir).join("Media").join(f)).ok().filter(|d| d.starts_with(b"RIFF"))
+        })
     });
-    let data = match kind {
-        "on" => &s[1],
-        "off" => &s[2],
-        "err" => &s[3],
-        _ => &s[0],
+    let i = match kind {
+        "on" => 1,
+        "off" => 2,
+        "err" => 3,
+        _ => 0,
     };
     unsafe {
-        let _ = PlaySoundW(PCWSTR(data.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+        match &s[i] {
+            Some(data) => {
+                let _ = PlaySoundW(PCWSTR(data.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+            }
+            None => {
+                let _ = PlaySoundW(PCWSTR(wide("SystemNotification").as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+            }
+        }
     }
 }
 
@@ -450,17 +404,6 @@ mod tests {
         assert_eq!(parse_hotkey("None"), None);
         assert_eq!(parse_hotkey("Alt+Banana"), None);
         assert_eq!(format_hotkey(0, 0), "None");
-    }
-
-    #[test]
-    fn chime_is_valid_wav() {
-        let w = chime(&[(880.0, 0.0, 160.0, 0.8)], 300.0);
-        assert_eq!(&w[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()) as usize, w.len() - 8);
-        let samples: Vec<i16> = w[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-        let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap();
-        assert!(peak > 5000 && peak < 8000, "quiet peak, got {peak}");
-        assert!(samples[0].unsigned_abs() < 50 && samples.last().unwrap().unsigned_abs() < 50, "no clicks at edges");
     }
 
     #[test]

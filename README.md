@@ -10,7 +10,7 @@ A tiny, fast instant-replay recorder for Windows. ShadowPlay-style clipping with
 - **4 audio tracks per clip**: Mix, Desktop/Game, Microphone, Voice chat (Discord split out automatically)
 - **Mic auto level**: lifts a quiet microphone to normal speech level (optional)
 - **Rebindable hotkeys** for every action, which also work while Settings is open
-- Tray icon + small native settings window with **light / dark mode** (or follow Windows), soft notification chimes
+- Tray icon + small native settings window with **light / dark mode** (or follow Windows), standard Windows sounds
 - Settings are kept when you close the window or exit the app, no need to press Save
 
 ## Why it's light
@@ -42,12 +42,12 @@ Double-click the tray icon (or run the exe again) to open Settings.
 
 | Action | Default hotkey |
 |---|---|
-| Save instant replay | Alt+F10 |
-| Instant replay on/off | Alt+Shift+F10 |
-| Start/stop recording | Alt+F9 |
-| Screenshot | Alt+F1 |
+| Save instant replay | Ctrl+F12 |
+| Instant replay on/off | Ctrl+F11 |
+| Start/stop recording | Ctrl+F10 |
+| Screenshot | Ctrl+F9 |
 
-> The NVIDIA overlay uses the same defaults. Either turn off NVIDIA's in-game overlay or pick other keys in Settings.
+> **Heads-up: NVIDIA hotkey conflicts.** The NVIDIA overlay (GeForce Experience / NVIDIA App) uses `Alt+F10`, `Alt+F9`, `Alt+Shift+F10` and similar `Alt` + function-key combos by default. If you change LiteClip's hotkeys to those, the two can clash and one of them will stop working. It's best to **keep the defaults above** (or avoid NVIDIA's keys) when picking your own in Settings.
 
 Clips go to `Videos\LiteClip\<game>\`. Settings and the log live in `%LOCALAPPDATA%\LiteClip\`.
 
