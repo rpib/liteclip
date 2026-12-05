@@ -79,6 +79,11 @@ fn path() -> PathBuf {
     app_dir().join("settings.json")
 }
 
+/// True until the settings file has been written once (the very first launch).
+pub fn is_first_run() -> bool {
+    !path().exists()
+}
+
 impl Config {
     pub fn load() -> Config {
         match std::fs::read_to_string(path()) {

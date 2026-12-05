@@ -40,6 +40,10 @@ You can rebind them in Settings.
 2. First run only: if FFmpeg isn't installed, LiteClip asks to install it for you. Click **Yes** (free, ~100 MB, uses Windows' built-in winget). Or install it yourself: `winget install Gyan.FFmpeg`.
 3. Press `Ctrl+F12` to save a clip. Open Settings by double-clicking the tray icon, or by running the exe again.
 
+The first time you run it, the Settings window opens so you know it's working. After that it just sits in the tray.
+
+Windows may show "Windows protected your PC" for a new, unsigned app. Click **More info**, then **Run anyway**.
+
 Needs Windows 10 2004+ or Windows 11 (x64). An NVIDIA, AMD or Intel GPU is recommended.
 
 Clips are saved to `Videos\LiteClip\<game>\`. Settings and the log are in `%LOCALAPPDATA%\LiteClip\`.

@@ -114,7 +114,13 @@ fn main() {
         .unwrap();
         MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
+        // First launch ever: show Settings once so a new user sees the app is running.
+        // The defaults are saved right away, so later launches (e.g. at Windows startup) stay in the tray.
+        let first_run = config::is_first_run();
         let cfg = Config::load();
+        if first_run {
+            cfg.save();
+        }
         theme::set_app_mode(&cfg.theme); // tray menu
         let audio = AudioEngine::start(&cfg);
         let rec = Recorder::new(cfg, audio.clone());
@@ -130,7 +136,7 @@ fn main() {
             app.refresh();
         });
         SetTimer(Some(hwnd), 1, 1000, None);
-        if open_settings_now {
+        if open_settings_now || first_run {
             open_settings();
         }
 
