@@ -36,8 +36,8 @@ You can rebind them in Settings.
 
 ## Get started
 
-1. Install FFmpeg (full build): `winget install Gyan.FFmpeg`
-2. Download `LiteClip.exe` from [Releases](../../releases/latest) and run it.
+1. Download `LiteClip.exe` from [Releases](../../releases/latest) and run it.
+2. First run only: if FFmpeg isn't installed, LiteClip asks to install it for you. Click **Yes** (free, ~100 MB, uses Windows' built-in winget). Or install it yourself: `winget install Gyan.FFmpeg`.
 3. Press `Ctrl+F12` to save a clip. Open Settings by double-clicking the tray icon, or by running the exe again.
 
 Needs Windows 10 2004+ or Windows 11 (x64). An NVIDIA, AMD or Intel GPU is recommended.

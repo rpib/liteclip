@@ -20,6 +20,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+};
 
 use crate::audio::{raise_thread_priority, AudioEngine};
 use crate::config::Config;
@@ -747,8 +750,45 @@ fn boost_gpu_priority(child: &Child, report: bool) -> bool {
     }
 }
 
+/// FFmpeg is missing: ask (once per run) whether to install it with winget, then look again.
+/// Runs on the detection thread, so the message box and the download never block the tray.
+fn offer_ffmpeg_install(cfg: &Config) -> Option<PathBuf> {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if ASKED.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            w!("LiteClip needs FFmpeg to record, and it isn't installed.
+
+Install it now? It's free, about 100 MB, and installed with Windows' built-in winget."),
+            w!("LiteClip"),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    if answer != IDYES {
+        return None;
+    }
+    notify("Installing FFmpeg, this can take a minute...", false);
+    let (code, out) = run(
+        Path::new("winget"),
+        &["install", "--id", "Gyan.FFmpeg", "-e", "--silent", "--force",
+          "--accept-package-agreements", "--accept-source-agreements"],
+        Duration::from_secs(600),
+    );
+    log(&format!("winget install Gyan.FFmpeg -> exit {code}: {}", out.trim().lines().last().unwrap_or("")));
+    // winget's install folder is searched by find_tool, so no PATH refresh is needed
+    let found = find_tool("ffmpeg.exe", &cfg.ffmpeg_path);
+    if found.is_some() {
+        notify("FFmpeg installed. Starting...", false);
+    }
+    found
+}
+
 fn detect(cfg: &Config) -> Option<Detect> {
-    let Some(ffmpeg) = find_tool("ffmpeg.exe", &cfg.ffmpeg_path) else {
+    let found = find_tool("ffmpeg.exe", &cfg.ffmpeg_path).or_else(|| offer_ffmpeg_install(cfg));
+    let Some(ffmpeg) = found else {
         notify("FFmpeg not found. Install it (winget install Gyan.FFmpeg) or set its path in Settings.", true);
         return None;
     };
