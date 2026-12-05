@@ -5,9 +5,9 @@
 | | LiteClip |
 |---|---|
 | Size | one **~0.9 MB** exe, no installer, no runtime |
-| RAM | **~20 MB** |
-| CPU while recording | **~0.07 %** |
-| Encoding | on your GPU (NVENC / AMF / QuickSync) |
+| RAM (LiteClip itself) | **~6 MB** in Task Manager (~22 MB incl. shared DLLs) |
+| CPU (LiteClip itself) | **~2 %** of one core while recording |
+| Encoding | on your GPU (NVENC / AMF / QuickSync), done by FFmpeg (~130 MB RAM, ~8 % of one core) |
 
 > [!WARNING]
 > **Hotkeys: avoid NVIDIA's keys.** The NVIDIA overlay (GeForce Experience / NVIDIA App) uses `Alt+F10`, `Alt+F9`, `Alt+Shift+F10` and similar `Alt` + function-key combos. If LiteClip uses the same keys, they clash and one of them stops working.
