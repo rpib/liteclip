@@ -37,6 +37,7 @@ pub struct Config {
     pub notifications: bool,
     pub sounds: bool,
     pub ffmpeg_path: String,
+    pub theme: String, // system, light, dark
 }
 
 impl Default for Config {
@@ -69,6 +70,7 @@ impl Default for Config {
             notifications: true,
             sounds: true,
             ffmpeg_path: String::new(),
+            theme: "system".into(),
         }
     }
 }

@@ -9,10 +9,14 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
-use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_VSC};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, FileOpenDialog, IFileOpenDialog, SetWindowSubclass, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::Config;
+use crate::theme;
 use crate::recorder::Detect;
 use crate::util::*;
 use crate::{post, Event};
@@ -49,6 +53,7 @@ const ID_NOTIF: i32 = 134;
 const ID_SOUNDS: i32 = 135;
 const ID_AUTOSTART: i32 = 136;
 const ID_FFMPEG: i32 = 137;
+const ID_THEME: i32 = 138;
 const ID_HINT: i32 = 900;
 const ID_STATUS: i32 = 901;
 const TIMER_STATUS: usize = 1;
@@ -59,6 +64,9 @@ struct State {
     combos: HashMap<i32, Vec<String>>,
     font: HFONT,
     bold: HFONT,
+    pal: theme::Palette,
+    brushes: theme::Brushes,
+    autostart: bool,
 }
 
 thread_local! {
@@ -199,6 +207,9 @@ impl Builder {
 
     fn hotkey(&self, id: i32, combo: &str, x: i32, y: i32, w: i32) {
         let c = self.ctl(w!("msctls_hotkey32"), "", WS_TABSTOP, WS_EX_CLIENTEDGE, x, y, w, 24, id);
+        unsafe {
+            let _ = SetWindowSubclass(c, Some(hotkey_proc), 1, 0);
+        }
         if let Some((mods, vk)) = parse_hotkey(combo) {
             let mut f = 0;
             if mods & MOD_ALT != 0 { f |= HOTKEYF_ALT; }
@@ -209,6 +220,81 @@ impl Builder {
             }
         }
     }
+}
+
+/// The hotkey box always paints itself white; in dark mode we paint it instead, with the
+/// same text the control shows ("Ctrl + Alt + F10"). Typing and the caret stay the control's.
+unsafe extern "system" fn hotkey_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if !theme::dark_now() {
+        return DefSubclassProc(h, msg, wp, lp);
+    }
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCPAINT => {
+            // the sunken 3D edge is drawn bright; draw a flat grey one like the other fields
+            let dc = GetWindowDC(Some(h));
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(h, &mut rc);
+            let rc = RECT { left: 0, top: 0, right: rc.right - rc.left, bottom: rc.bottom - rc.top };
+            let edge = CreateSolidBrush(COLORREF(100 | (100 << 8) | (100 << 16)));
+            let fill = CreateSolidBrush(theme::palette(true).field);
+            FrameRect(dc, &rc, edge);
+            let inner = RECT { left: 1, top: 1, right: rc.right - 1, bottom: rc.bottom - 1 };
+            FrameRect(dc, &inner, fill);
+            let _ = DeleteObject(edge.into());
+            let _ = DeleteObject(fill.into());
+            ReleaseDC(Some(h), dc);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let pal = theme::palette(true);
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(h, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(h, &mut rc);
+            let br = CreateSolidBrush(pal.field);
+            FillRect(dc, &rc, br);
+            let _ = DeleteObject(br.into());
+            let font = HFONT(SendMessageW(h, WM_GETFONT, None, None).0 as *mut _);
+            let old = SelectObject(dc, font.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, pal.text);
+            let mut t = wide(&hotkey_display(h)).into_iter().take_while(|&c| c != 0).collect::<Vec<u16>>();
+            rc.left += 2;
+            DrawTextW(dc, &mut t, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            SelectObject(dc, old);
+            let _ = EndPaint(h, &ps);
+            LRESULT(0)
+        }
+        _ => DefSubclassProc(h, msg, wp, lp),
+    }
+}
+
+/// What the hotkey control itself would show, e.g. "Ctrl + Shift + Num *" or "None".
+unsafe fn hotkey_display(h: HWND) -> String {
+    let r = SendMessageW(h, HKM_GETHOTKEY, None, None).0 as u32;
+    let (vk, f) = (r & 0xFF, (r >> 8) & 0xFF);
+    if vk == 0 && f & 7 == 0 {
+        return "None".into();
+    }
+    let key_name = |vk: u32, ext: bool| -> String {
+        let sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        let mut buf = [0u16; 64];
+        let n = GetKeyNameTextW(((sc << 16) | if ext { 1 << 24 } else { 0 }) as i32, &mut buf);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    };
+    let mut parts = Vec::new();
+    if f & HOTKEYF_CONTROL != 0 { parts.push(key_name(0x11, false)); }
+    if f & HOTKEYF_SHIFT != 0 { parts.push(key_name(0x10, false)); }
+    if f & HOTKEYF_ALT != 0 { parts.push(key_name(0x12, false)); }
+    if vk != 0 {
+        parts.push(key_name(vk, f & 0x08 != 0)); // 0x08 = HOTKEYF_EXT
+    }
+    let mut s = parts.join(" + ");
+    if vk == 0 {
+        s.push_str(" + ");
+    }
+    s
 }
 
 fn opts(xs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -304,13 +390,20 @@ pub fn open(cfg: Config, _det: Option<Detect>, encoder_info: String) {
         b.check(ID_AUTOSTART, "Start with Windows", is_autostart(), rcx, row(13));
         b.label("FFmpeg path (optional)", rx, row(14), 170);
         b.edit(ID_FFMPEG, &c.ffmpeg_path, rcx, row(14), rw, false);
+        b.label("Theme", rx, row(15), 170);
+        b.combo(ID_THEME, &opts(&[("System default", "system"), ("Light", "light"), ("Dark", "dark")]), &c.theme, rcx, row(15), rw);
 
         b.ctl(w!("STATIC"), "", WINDOW_STYLE(0x2 /* SS_RIGHT */), WINDOW_EX_STYLE(0), cw - 420, row(16) + 2, 210, 20, ID_STATUS);
         b.ctl(w!("BUTTON"), "Save", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), WINDOW_EX_STYLE(0), cw - 200, row(16) - 4, 90, 28, ID_SAVE);
         b.ctl(w!("BUTTON"), "Close", WS_TABSTOP, WINDOW_EX_STYLE(0), cw - 100, row(16) - 4, 84, 28, ID_CANCEL);
 
         let combos = std::mem::take(&mut b.combos);
-        ST.with(|s| *s.borrow_mut() = Some(State { hwnd, base: cfg, combos, font, bold }));
+        let dark = theme::is_dark(&cfg.theme);
+        let pal = theme::palette(dark);
+        let brushes = theme::Brushes::new(&pal);
+        let autostart = is_autostart();
+        ST.with(|s| *s.borrow_mut() = Some(State { hwnd, base: cfg, combos, font, bold, pal, brushes, autostart }));
+        theme::apply(hwnd, dark);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         // no control focused at start (the first one is a hotkey box, which would pause hotkeys)
@@ -389,6 +482,7 @@ unsafe fn collect(st: &State) -> Result<Config, String> {
     c.notifications = checked(h, ID_NOTIF);
     c.sounds = checked(h, ID_SOUNDS);
     c.ffmpeg_path = text(h, ID_FFMPEG);
+    c.theme = combo_val(st, ID_THEME);
     Ok(c)
 }
 
@@ -405,6 +499,54 @@ fn browse_folder(owner: HWND) -> Option<String> {
     }
 }
 
+fn set_theme(hwnd: HWND, dark: bool) {
+    let pal = theme::palette(dark);
+    let old = ST.with(|s| {
+        s.borrow_mut().as_mut().map(|st| {
+            st.pal = pal;
+            std::mem::replace(&mut st.brushes, theme::Brushes::new(&pal))
+        })
+    });
+    theme::apply(hwnd, dark);
+    drop(old); // only after the controls stopped using the old brushes
+}
+
+/// What closing the window would save: the form's values, if they differ from what is in
+/// effect (also writes the "Start with Windows" switch). Err if the form is invalid.
+unsafe fn changes(hwnd: HWND) -> Result<Option<Config>, String> {
+    let Some(res) = ST.with(|s| s.borrow().as_ref().map(|st| collect(st).map(|c| (c, st.base.clone(), st.autostart)))) else {
+        return Ok(None);
+    };
+    let (c, base, autostart) = res?;
+    let auto = checked(hwnd, ID_AUTOSTART);
+    if auto != autostart {
+        set_autostart(auto);
+        ST.with(|s| if let Some(st) = s.borrow_mut().as_mut() { st.autostart = auto });
+    }
+    Ok((c != base).then_some(c))
+}
+
+/// Close = keep what is in the form. An invalid form asks before throwing the edits away.
+unsafe fn close_window(hwnd: HWND) {
+    match changes(hwnd) {
+        Ok(Some(c)) => post(Event::ApplySettings(Box::new(c))),
+        Ok(None) => {}
+        Err(e) => {
+            let q = HSTRING::from(format!("{e}\n\nClose without saving your changes?"));
+            if MessageBoxW(Some(hwnd), &q, w!("LiteClip"), MB_YESNO | MB_ICONWARNING) != IDYES {
+                return;
+            }
+        }
+    }
+    let _ = DestroyWindow(hwnd);
+}
+
+/// For exiting the app with the window open: the settings to save right now (the event
+/// queue is not processed any more at that point).
+pub fn pending_changes() -> Option<Config> {
+    let h = hwnd()?;
+    unsafe { changes(h).ok().flatten() }
+}
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 fn is_autostart() -> bool {
@@ -447,10 +589,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     match res {
                         Some(Ok(c)) => {
                             // apply and stay open
-                            set_autostart(checked(hwnd, ID_AUTOSTART));
+                            let auto = checked(hwnd, ID_AUTOSTART);
+                            set_autostart(auto);
                             ST.with(|s| {
                                 if let Some(st) = s.borrow_mut().as_mut() {
                                     st.base = c.clone();
+                                    st.autostart = auto;
                                 }
                             });
                             post(Event::ApplySettings(Box::new(c)));
@@ -465,8 +609,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         None => {}
                     }
                 }
-                ID_CANCEL => {
-                    let _ = DestroyWindow(hwnd);
+                ID_CANCEL => close_window(hwnd),
+                ID_THEME if (wp.0 >> 16) as u32 == CBN_SELCHANGE => {
+                    // live preview; it is saved with the rest
+                    let v = ST.with(|s| s.borrow().as_ref().map(|st| combo_val(st, ID_THEME))).unwrap_or_default();
+                    set_theme(hwnd, theme::is_dark(&v));
                 }
                 ID_BROWSE => {
                     if let Some(p) = browse_folder(hwnd) {
@@ -479,15 +626,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
-        WM_CTLCOLORSTATIC => {
+        WM_ERASEBKGND => {
+            let Some(br) = ST.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| st.brushes.bg))) else {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            };
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            FillRect(HDC(wp.0 as *mut _), &rc, br);
+            LRESULT(1)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let Some((pal, br)) = ST.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| (st.pal, st.brushes.bg)))) else {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            };
             let dc = HDC(wp.0 as *mut _);
             SetBkMode(dc, TRANSPARENT);
-            match GetDlgCtrlID(HWND(lp.0 as *mut _)) {
-                ID_HINT => { SetTextColor(dc, COLORREF(0x707070)); }
-                ID_STATUS => { SetTextColor(dc, COLORREF(0x008000)); }
-                _ => {}
+            SetBkColor(dc, pal.bg);
+            SetTextColor(dc, match GetDlgCtrlID(HWND(lp.0 as *mut _)) {
+                ID_HINT => pal.hint,
+                ID_STATUS => pal.ok,
+                _ => pal.text,
+            });
+            LRESULT(br.0 as isize)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if theme::dark_now() => {
+            let Some((pal, br)) = ST.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|st| (st.pal, st.brushes.field)))) else {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            };
+            let dc = HDC(wp.0 as *mut _);
+            SetTextColor(dc, pal.text);
+            SetBkColor(dc, pal.field);
+            LRESULT(br.0 as isize)
+        }
+        WM_SETTINGCHANGE => {
+            // Windows switched between light and dark: follow it if the theme is "System default"
+            let what = if lp.0 != 0 { PCWSTR(lp.0 as *const u16).to_string().unwrap_or_default() } else { String::new() };
+            if what == "ImmersiveColorSet" {
+                let v = ST.with(|s| s.borrow().as_ref().map(|st| combo_val(st, ID_THEME))).unwrap_or_default();
+                if v == "system" {
+                    set_theme(hwnd, theme::system_is_dark());
+                }
             }
-            LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_TIMER if wp.0 == TIMER_STATUS => {
             let _ = KillTimer(Some(hwnd), TIMER_STATUS);
@@ -497,7 +677,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_CLOSE => {
-            let _ = DestroyWindow(hwnd);
+            close_window(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {

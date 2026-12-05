@@ -5,6 +5,7 @@ mod config;
 mod display;
 mod recorder;
 mod settings;
+mod theme;
 mod util;
 
 use std::cell::RefCell;
@@ -114,6 +115,7 @@ fn main() {
         MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
         let cfg = Config::load();
+        theme::set_app_mode(&cfg.theme); // tray menu
         let audio = AudioEngine::start(&cfg);
         let rec = Recorder::new(cfg, audio.clone());
         rec.wipe_buffer();
@@ -358,7 +360,11 @@ impl App {
     }
 
     fn apply_settings(&mut self, n: Config) {
+        log(&format!("settings saved (replay {} s, {} fps, {} Mbps, theme {})", n.replay_seconds, n.fps, n.bitrate_mbps, n.theme));
         let pipeline = n.pipeline_key() != self.rec.cfg.pipeline_key();
+        if n.theme != self.rec.cfg.theme {
+            theme::set_app_mode(&n.theme);
+        }
         let mut n = n;
         n.replay_enabled = self.rec.cfg.replay_enabled;
         n.save();
@@ -430,6 +436,18 @@ fn show_menu(hwnd: HWND) {
                 with_app(|a| a.command(c));
             }
         }
+    }
+}
+
+/// Exiting with Settings open: save what is in the window, the same as closing it would.
+fn save_pending_settings() {
+    if let Some(c) = settings::pending_changes() {
+        with_app(|a| {
+            let mut n = c;
+            n.replay_enabled = a.rec.cfg.replay_enabled;
+            n.save();
+            a.rec.cfg = n;
+        });
     }
 }
 
@@ -512,7 +530,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION if wp.0 != 0 => {
+            // Windows is shutting down / signing out: keep what is in an open Settings window
+            save_pending_settings();
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            save_pending_settings();
             settings::close();
             with_app(|a| {
                 a.unregister_hotkeys();

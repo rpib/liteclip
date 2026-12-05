@@ -10,7 +10,8 @@ A tiny, fast instant-replay recorder for Windows. ShadowPlay-style clipping with
 - **4 audio tracks per clip**: Mix, Desktop/Game, Microphone, Voice chat (Discord split out automatically)
 - **Mic auto level**: lifts a quiet microphone to normal speech level (optional)
 - **Rebindable hotkeys** for every action, which also work while Settings is open
-- Tray icon + small native settings window, soft notification chimes
+- Tray icon + small native settings window with **light / dark mode** (or follow Windows), soft notification chimes
+- Settings are kept when you close the window or exit the app, no need to press Save
 
 ## Why it's light
 
@@ -78,6 +79,7 @@ The MSVC toolchain works too (`cargo build --release`); `build.rs` embeds the ma
 | `src/display.rs` | monitors, fullscreen-game detection |
 | `src/audio.rs` | WASAPI capture, process loopback, mixer |
 | `src/settings.rs` | native settings window |
+| `src/theme.rs` | light / dark mode |
 | `src/config.rs` | settings file |
 | `src/util.rs` | helpers, hotkey parsing, chimes |
 
