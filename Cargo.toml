@@ -1,6 +1,6 @@
 [package]
 name = "liteclip"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 
 [dependencies]
@@ -16,6 +16,8 @@ features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Devices_FunctionDiscovery",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Multimedia",

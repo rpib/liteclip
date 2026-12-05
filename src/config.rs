@@ -14,7 +14,7 @@ pub struct Config {
 
     pub replay_enabled: bool,
     pub replay_seconds: u32,
-    pub monitor: u32,
+    pub monitor: i32, // -1 = auto (follow the fullscreen game), else DXGI output index
     pub height: u32, // 0 = native (GPU only)
     pub fps: u32,
     pub bitrate_mbps: u32,
@@ -24,6 +24,7 @@ pub struct Config {
 
     pub mic_device_id: String, // "" default, "none" off
     pub mic_volume: u32,
+    pub mic_auto_level: bool, // boost a quiet mic to speech level (like Discord's auto gain)
     pub game_volume: u32,
     pub voice_volume: u32,
     pub voice_apps: String,
@@ -47,7 +48,7 @@ impl Default for Config {
             hotkey_screenshot: "Alt+F1".into(),
             replay_enabled: true,
             replay_seconds: 120,
-            monitor: 0,
+            monitor: -1,
             height: 0,
             fps: 60,
             bitrate_mbps: 25,
@@ -56,6 +57,7 @@ impl Default for Config {
             show_cursor: true,
             mic_device_id: String::new(),
             mic_volume: 100,
+            mic_auto_level: true,
             game_volume: 100,
             voice_volume: 100,
             voice_apps: "Discord,DiscordPTB,DiscordCanary".into(),

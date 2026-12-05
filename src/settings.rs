@@ -40,6 +40,7 @@ const ID_GAMEVOL: i32 = 122;
 const ID_VOICEVOL: i32 = 123;
 const ID_VOICEAPPS: i32 = 124;
 const ID_OFFSET: i32 = 125;
+const ID_MICAUTO: i32 = 126;
 const ID_FOLDER: i32 = 130;
 const ID_BROWSE: i32 = 131;
 const ID_PERGAME: i32 = 132;
@@ -49,6 +50,8 @@ const ID_SOUNDS: i32 = 135;
 const ID_AUTOSTART: i32 = 136;
 const ID_FFMPEG: i32 = 137;
 const ID_HINT: i32 = 900;
+const ID_STATUS: i32 = 901;
+const TIMER_STATUS: usize = 1;
 
 struct State {
     hwnd: HWND,
@@ -212,7 +215,7 @@ fn opts(xs: &[(&str, &str)]) -> Vec<(String, String)> {
     xs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
 }
 
-pub fn open(cfg: Config, det: Option<Detect>, encoder_info: String) {
+pub fn open(cfg: Config, _det: Option<Detect>, encoder_info: String) {
     unsafe {
         let dpi = GetDpiForSystem() as i32;
         let (cw, ch) = (930, 560);
@@ -250,14 +253,8 @@ pub fn open(cfg: Config, det: Option<Detect>, encoder_info: String) {
         b.label("Replay length (seconds)", lx, row(7), 180);
         b.edit(ID_REPLAY, &c.replay_seconds.to_string(), cx, row(7), 90, true);
         b.label("Monitor", lx, row(8), 180);
-        let mons: Vec<(String, String)> = match &det {
-            Some(d) if !d.monitors.is_empty() => d
-                .monitors
-                .iter()
-                .map(|(i, w, h)| (format!("Monitor {}  ({w}x{h})", i + 1), i.to_string()))
-                .collect(),
-            _ => vec![(format!("Monitor {}", c.monitor + 1), c.monitor.to_string())],
-        };
+        let mut mons = opts(&[("Auto (the game's monitor)", "-1")]);
+        mons.extend(crate::display::outputs().iter().map(|o| (o.label(), o.idx.to_string())));
         b.combo(ID_MONITOR, &mons, &c.monitor.to_string(), cx, row(8), cwid);
         b.label("Resolution", lx, row(9), 180);
         b.combo(ID_RES, &opts(&[("Native (fastest, GPU only)", "0"), ("2160p", "2160"), ("1440p", "1440"),
@@ -285,6 +282,7 @@ pub fn open(cfg: Config, det: Option<Detect>, encoder_info: String) {
         b.combo(ID_MIC, &mics, &c.mic_device_id, rcx, row(1), rw);
         b.label("Mic volume %", rx, row(2), 170);
         b.edit(ID_MICVOL, &c.mic_volume.to_string(), rcx, row(2), 90, true);
+        b.check(ID_MICAUTO, "Auto level (boost quiet mic)", c.mic_auto_level, rcx + 100, row(2));
         b.label("Game/desktop volume %", rx, row(3), 170);
         b.edit(ID_GAMEVOL, &c.game_volume.to_string(), rcx, row(3), 90, true);
         b.label("Voice chat volume %", rx, row(4), 170);
@@ -307,8 +305,9 @@ pub fn open(cfg: Config, det: Option<Detect>, encoder_info: String) {
         b.label("FFmpeg path (optional)", rx, row(14), 170);
         b.edit(ID_FFMPEG, &c.ffmpeg_path, rcx, row(14), rw, false);
 
+        b.ctl(w!("STATIC"), "", WINDOW_STYLE(0x2 /* SS_RIGHT */), WINDOW_EX_STYLE(0), cw - 420, row(16) + 2, 210, 20, ID_STATUS);
         b.ctl(w!("BUTTON"), "Save", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), WINDOW_EX_STYLE(0), cw - 200, row(16) - 4, 90, 28, ID_SAVE);
-        b.ctl(w!("BUTTON"), "Cancel", WS_TABSTOP, WINDOW_EX_STYLE(0), cw - 100, row(16) - 4, 84, 28, ID_CANCEL);
+        b.ctl(w!("BUTTON"), "Close", WS_TABSTOP, WINDOW_EX_STYLE(0), cw - 100, row(16) - 4, 84, 28, ID_CANCEL);
 
         let combos = std::mem::take(&mut b.combos);
         ST.with(|s| *s.borrow_mut() = Some(State { hwnd, base: cfg, combos, font, bold }));
@@ -375,6 +374,7 @@ unsafe fn collect(st: &State) -> Result<Config, String> {
     c.show_cursor = checked(h, ID_CURSOR);
     c.mic_device_id = combo_val(st, ID_MIC);
     c.mic_volume = num(&text(h, ID_MICVOL), c.mic_volume).min(400);
+    c.mic_auto_level = checked(h, ID_MICAUTO);
     c.game_volume = num(&text(h, ID_GAMEVOL), c.game_volume).min(400);
     c.voice_volume = num(&text(h, ID_VOICEVOL), c.voice_volume).min(400);
     c.voice_apps = text(h, ID_VOICEAPPS);
@@ -446,9 +446,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let res = ST.with(|s| s.borrow().as_ref().map(|st| collect(st)));
                     match res {
                         Some(Ok(c)) => {
+                            // apply and stay open
                             set_autostart(checked(hwnd, ID_AUTOSTART));
+                            ST.with(|s| {
+                                if let Some(st) = s.borrow_mut().as_mut() {
+                                    st.base = c.clone();
+                                }
+                            });
                             post(Event::ApplySettings(Box::new(c)));
-                            let _ = DestroyWindow(hwnd);
+                            if let Ok(lbl) = GetDlgItem(Some(hwnd), ID_STATUS) {
+                                let _ = SetWindowTextW(lbl, w!("Saved \u{2713}"));
+                            }
+                            SetTimer(Some(hwnd), TIMER_STATUS, 2500, None);
                         }
                         Some(Err(e)) => {
                             MessageBoxW(Some(hwnd), &HSTRING::from(e), w!("LiteClip"), MB_OK | MB_ICONWARNING);
@@ -473,10 +482,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CTLCOLORSTATIC => {
             let dc = HDC(wp.0 as *mut _);
             SetBkMode(dc, TRANSPARENT);
-            if GetDlgCtrlID(HWND(lp.0 as *mut _)) == ID_HINT {
-                SetTextColor(dc, COLORREF(0x707070));
+            match GetDlgCtrlID(HWND(lp.0 as *mut _)) {
+                ID_HINT => { SetTextColor(dc, COLORREF(0x707070)); }
+                ID_STATUS => { SetTextColor(dc, COLORREF(0x008000)); }
+                _ => {}
             }
             LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+        }
+        WM_TIMER if wp.0 == TIMER_STATUS => {
+            let _ = KillTimer(Some(hwnd), TIMER_STATUS);
+            if let Ok(lbl) = GetDlgItem(Some(hwnd), ID_STATUS) {
+                let _ = SetWindowTextW(lbl, w!(""));
+            }
+            LRESULT(0)
         }
         WM_CLOSE => {
             let _ = DestroyWindow(hwnd);

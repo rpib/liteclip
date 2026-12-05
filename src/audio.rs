@@ -263,6 +263,7 @@ unsafe fn capture(src: &Source, kind: &Kind) -> Result<()> {
         let cap: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
         let mut tmp = vec![0f32; RATE];
+        log(&format!("audio [{}] capturing ({})", src.name, if is_float { "float" } else { "int16" }));
         while !src.stop.load(Ordering::Relaxed) {
             WaitForSingleObject(event, 100);
             loop {
@@ -323,6 +324,71 @@ pub fn list_capture_devices() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+// ---------- mic auto level ----------
+
+/// Brings a quiet mic up to speech level, like Discord's automatic gain control.
+/// Gain rises slowly (6 dB/s) while there's sound above the noise gate, drops at once
+/// on loud peaks (never clips), and holds during silence so room noise isn't pumped up.
+pub struct AutoLevel {
+    env_db: f32,
+    gain_db: f32,
+}
+
+impl AutoLevel {
+    const TARGET_DB: f32 = -20.0; // speech loudness (RMS) we aim for
+    const GATE_DB: f32 = -58.0; // below this it's room noise: don't adapt
+    const MAX_GAIN_DB: f32 = 30.0;
+    const PEAK_LIMIT: f32 = 0.89; // -1 dBFS
+
+    pub fn new() -> AutoLevel {
+        AutoLevel { env_db: -100.0, gain_db: 0.0 }
+    }
+
+    /// `buf` = interleaved stereo, processed in place.
+    pub fn process(&mut self, buf: &mut [f32]) {
+        if buf.is_empty() {
+            return;
+        }
+        let dt = buf.len() as f32 / 2.0 / RATE as f32;
+        let (mut sum, mut peak) = (0f32, 0f32);
+        for &x in buf.iter() {
+            sum += x * x;
+            peak = peak.max(x.abs());
+        }
+        let rms_db = 10.0 * (sum / buf.len() as f32 + 1e-12).log10();
+        let old = self.gain_db;
+        if rms_db > Self::GATE_DB {
+            // loudness envelope: jumps up, falls 10 dB/s
+            self.env_db = rms_db.max(self.env_db - 10.0 * dt);
+            let want = (Self::TARGET_DB - self.env_db).clamp(0.0, Self::MAX_GAIN_DB);
+            self.gain_db = if want < self.gain_db { want } else { (self.gain_db + 6.0 * dt).min(want) };
+        }
+        // never push a peak over -1 dBFS
+        let peak_db = 20.0 * (peak + 1e-12).log10();
+        let limit_db = 20.0 * Self::PEAK_LIMIT.log10() - peak_db;
+        if self.gain_db > limit_db {
+            self.gain_db = limit_db.max(0.0);
+        }
+        // ramp up across the block (no clicks); drop at once (no overshoot)
+        let g1 = db_to_lin(self.gain_db);
+        let g0 = if self.gain_db < old { g1 } else { db_to_lin(old) };
+        let frames = buf.len() / 2;
+        for f in 0..frames {
+            let g = g0 + (g1 - g0) * (f as f32 / frames as f32);
+            buf[f * 2] = (buf[f * 2] * g).clamp(-1.0, 1.0);
+            buf[f * 2 + 1] = (buf[f * 2 + 1] * g).clamp(-1.0, 1.0);
+        }
+    }
+
+    pub fn gain_db(&self) -> f32 {
+        self.gain_db
+    }
+}
+
+fn db_to_lin(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
 }
 
 // ---------- engine + mixer ----------
@@ -450,8 +516,10 @@ impl AudioEngine {
     }
 
     /// Runs for the lifetime of one FFmpeg session. Paced by the system clock, so the
-    /// audio length always matches wall time (= the video).
-    pub fn run_mixer(&self, pipe: HANDLE, stop: &AtomicBool) {
+    /// audio length always matches wall time (= the video). Sample n is written at
+    /// `anchor + n/RATE` (anchor = FFmpeg launch), so the video can be lined up with it;
+    /// the time before FFmpeg opened the pipe is filled with silence.
+    pub fn run_mixer(&self, pipe: HANDLE, stop: &AtomicBool, anchor: Instant) {
         const MAX: usize = RATE / 10; // 100 ms chunks
         let (mut g, mut m, mut v) = (vec![0f32; MAX * 2], vec![0f32; MAX * 2], vec![0f32; MAX * 2]);
         let mut out = vec![0f32; MAX * 8];
@@ -460,20 +528,39 @@ impl AudioEngine {
                 s.clear();
             }
         }
-        let start = Instant::now();
+        let start = anchor;
         let mut written: u64 = 0;
+        let pre = (start.elapsed().as_secs_f64() * RATE as f64) as u64;
+        while written < pre {
+            let n = ((pre - written) as usize).min(MAX);
+            let zeros = vec![0u8; n * 8 * 4];
+            if unsafe { WriteFile(pipe, Some(&zeros), None, None) }.is_err() {
+                return;
+            }
+            written += n as u64;
+        }
         let clamp = |x: f32| x.clamp(-1.0, 1.0);
+        let mut agc = AutoLevel::new();
+        let mut last_report = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(10));
             let target = (start.elapsed().as_secs_f64() * RATE as f64) as u64;
+            let auto = self.cfg.lock().unwrap().mic_auto_level;
             while target > written && !stop.load(Ordering::Relaxed) {
                 let n = ((target - written) as usize).min(MAX);
                 let gs = self.game.lock().unwrap().clone();
                 let ms = self.mic.lock().unwrap().clone();
                 let vs = self.voice.lock().unwrap().clone();
                 let gv = Self::pull(&gs, &mut g[..n * 2]);
-                let mv = Self::pull(&ms, &mut m[..n * 2]);
+                let mut mv = Self::pull(&ms, &mut m[..n * 2]);
                 let vv = Self::pull(&vs, &mut v[..n * 2]);
+                if auto && ms.is_some() {
+                    for x in m[..n * 2].iter_mut() {
+                        *x *= mv;
+                    }
+                    agc.process(&mut m[..n * 2]);
+                    mv = 1.0;
+                }
                 for i in 0..n * 2 {
                     let (a, b, d) = (g[i] * gv, m[i] * mv, v[i] * vv);
                     let j = (i / 2) * 8 + (i % 2);
@@ -488,6 +575,10 @@ impl AudioEngine {
                 }
                 written += n as u64;
             }
+            if auto && last_report.elapsed() > Duration::from_secs(300) {
+                last_report = Instant::now();
+                log(&format!("mic auto level: +{:.0} dB", agc.gain_db()));
+            }
         }
     }
 }
@@ -501,6 +592,56 @@ mod tests {
 
     fn ring() -> Ring {
         Ring { buf: vec![0.0; CAP], r: 0, w: 0, count: 0 }
+    }
+
+    /// 10 ms stereo blocks of a sine (amplitude a) plus optional noise floor
+    fn feed(agc: &mut AutoLevel, a: f32, secs: f32, t0: &mut usize) -> (f32, f32) {
+        let (mut peak, mut sum, mut cnt) = (0f32, 0f32, 0usize);
+        for _ in 0..(secs * 100.0) as usize {
+            let mut b: Vec<f32> = (0..480)
+                .flat_map(|i| {
+                    let x = a * (2.0 * std::f32::consts::PI * 300.0 * (*t0 + i) as f32 / RATE as f32).sin();
+                    [x, x]
+                })
+                .collect();
+            *t0 += 480;
+            agc.process(&mut b);
+            for x in &b {
+                peak = peak.max(x.abs());
+                sum += x * x;
+                cnt += 1;
+            }
+        }
+        (20.0 * peak.max(1e-12).log10(), 10.0 * (sum / cnt as f32).max(1e-12).log10())
+    }
+
+    #[test]
+    fn auto_level_lifts_quiet_speech() {
+        let mut agc = AutoLevel::new();
+        let mut t = 0;
+        // quiet voice, -45 dB RMS: after ~5 s it's near the -20 dB target
+        feed(&mut agc, 0.0079, 6.0, &mut t);
+        let (_, rms) = feed(&mut agc, 0.0079, 1.0, &mut t);
+        assert!(rms > -24.0 && rms < -17.0, "rms {rms}");
+        assert!(agc.gain_db() > 20.0);
+    }
+
+    #[test]
+    fn auto_level_ignores_noise_and_never_clips() {
+        let mut agc = AutoLevel::new();
+        let mut t = 0;
+        // room noise at -70 dB: below the gate, no boost
+        feed(&mut agc, 0.0004, 5.0, &mut t);
+        assert_eq!(agc.gain_db(), 0.0);
+        // boosted quiet voice, then a sudden loud shout: output peak stays under -1 dBFS
+        feed(&mut agc, 0.0079, 6.0, &mut t);
+        let (peak, _) = feed(&mut agc, 0.7, 0.5, &mut t);
+        assert!(peak <= -0.9, "peak {peak}");
+        // already-loud voice is not boosted
+        let mut agc2 = AutoLevel::new();
+        let mut t2 = 0;
+        feed(&mut agc2, 0.2, 3.0, &mut t2);
+        assert!(agc2.gain_db() < 0.5);
     }
 
     #[test]

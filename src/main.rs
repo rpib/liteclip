@@ -2,6 +2,7 @@
 
 mod audio;
 mod config;
+mod display;
 mod recorder;
 mod settings;
 mod util;
@@ -284,7 +285,10 @@ impl App {
                 "ok"
             });
         }
-        if c.notifications || error {
+        // No pop-up over a fullscreen game: it can knock an exclusive-fullscreen game out of
+        // its mode, which breaks the screen capture. The chime is enough there.
+        let in_game = display::fullscreen_app().is_some();
+        if (c.notifications || error) && !in_game {
             self.balloon(msg, error);
         }
         self.refresh();
@@ -364,6 +368,11 @@ impl App {
             self.rec.stop_recording();
             self.rec.initialize();
         }
+        // the settings window stays open after Save: switch to the new hotkeys right away
+        if !settings::hotkey_box_focused() {
+            self.register_hotkeys(true);
+        }
+        self.refresh();
     }
 }
 

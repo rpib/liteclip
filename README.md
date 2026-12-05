@@ -5,7 +5,10 @@ A tiny, fast instant-replay recorder for Windows. ShadowPlay-style clipping with
 - **Instant replay**: always keeps the last N seconds (default 2 min); one key saves it
 - **Recording**: start/stop with one key
 - **Screenshots**: PNG or JPG of the monitor your game is on
+- **Follows your game**: on multi-monitor setups it captures the monitor the fullscreen game is on
+- **High frame rates**: up to your monitor's refresh rate (e.g. 165 fps), smooth even with the GPU at full load
 - **4 audio tracks per clip**: Mix, Desktop/Game, Microphone, Voice chat (Discord split out automatically)
+- **Mic auto level**: lifts a quiet microphone to normal speech level (optional)
 - **Rebindable hotkeys** for every action, which also work while Settings is open
 - Tray icon + small native settings window, soft notification chimes
 
@@ -20,7 +23,7 @@ A tiny, fast instant-replay recorder for Windows. ShadowPlay-style clipping with
 
 - Screen capture and encoding never touch the CPU at native resolution (`ddagrab` → hardware encoder).
 - The replay buffer is **2-second chunks on disk**, not RAM; old chunks are deleted automatically.
-- Saving a clip is a **stream copy** (no re-encode), so it takes about as long as copying the file.
+- Saving a clip copies the video as-is (no re-encode); only the audio is re-encoded so it starts exactly with the picture. A 2-minute clip saves in about 2 seconds.
 - Audio is captured with WASAPI, including **per-process loopback** (Windows 10 2004+). That's how the voice-chat app (Discord) gets its own track, separate from game audio.
 - If LiteClip exits or crashes, a Windows Job Object kills its FFmpeg, so encoders are never left running.
 
@@ -71,7 +74,8 @@ The MSVC toolchain works too (`cargo build --release`); `build.rs` embeds the ma
 | File | What |
 |---|---|
 | `src/main.rs` | tray, hotkeys, events, screenshots |
-| `src/recorder.rs` | FFmpeg pipeline, replay buffer, saving |
+| src/recorder.rs | FFmpeg pipeline, replay buffer, saving |
+| `src/display.rs` | monitors, fullscreen-game detection |
 | `src/audio.rs` | WASAPI capture, process loopback, mixer |
 | `src/settings.rs` | native settings window |
 | `src/config.rs` | settings file |

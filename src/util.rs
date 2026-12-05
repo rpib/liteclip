@@ -78,6 +78,8 @@ pub fn log(msg: &str) {
     }
     let _ = std::fs::create_dir_all(app_dir());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        // one entry per line (FFmpeg errors span several)
+        let msg = msg.trim().replace("\r\n", "\n").replace('\n', " | ");
         let _ = writeln!(f, "{} {}", now_stamp("%Y-%m-%d %H:%M:%S"), msg);
     }
 }
@@ -207,16 +209,19 @@ fn process_name(pid: u32) -> Option<String> {
     }
 }
 
+/// Process name made safe for a file/folder name.
+pub fn app_name(pid: u32) -> Option<String> {
+    let n = process_name(pid)?;
+    Some(n.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect())
+}
+
 /// Name of the app in front (= the game), used for clip names/folders.
 pub fn foreground_name() -> String {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        match process_name(pid) {
-            Some(n) if pid != std::process::id() && !n.eq_ignore_ascii_case("explorer") => n
-                .chars()
-                .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
-                .collect(),
+        match app_name(pid) {
+            Some(n) if pid != std::process::id() && !n.eq_ignore_ascii_case("explorer") => n,
             _ => "Desktop".into(),
         }
     }
