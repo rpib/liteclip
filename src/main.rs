@@ -7,6 +7,7 @@ mod recorder;
 mod settings;
 mod theme;
 mod util;
+mod voice;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -40,6 +41,8 @@ pub enum Event {
     SaveDone,
     ApplySettings(Box<Config>),
     SettingsClosed,
+    /// the voice-clip phrase was heard
+    VoiceClip,
 }
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -62,6 +65,9 @@ struct App {
     icons: [HICON; 3],
     last_file: Option<PathBuf>,
     settings_open: bool,
+    /// listening for the voice-clip phrase (None = off)
+    voice: Option<voice::VoiceClip>,
+    last_voice: Option<std::time::Instant>,
 }
 
 thread_local! {
@@ -127,12 +133,13 @@ fn main() {
         rec.wipe_buffer();
         let icons = [dot_icon(0x80, 0x80, 0x80), dot_icon(118, 185, 0), dot_icon(230, 40, 40)];
         APP.with(|a| {
-            *a.borrow_mut() = Some(App { hwnd, rec, audio, icons, last_file: None, settings_open: false })
+            *a.borrow_mut() = Some(App { hwnd, rec, audio, icons, last_file: None, settings_open: false, voice: None, last_voice: None })
         });
         with_app(|app| {
             app.tray(NIM_ADD);
             app.register_hotkeys(true);
             app.rec.initialize();
+            app.update_voice();
             app.refresh();
         });
         SetTimer(Some(hwnd), 1, 1000, None);
@@ -365,6 +372,15 @@ impl App {
         self.refresh();
     }
 
+    /// Start, restart or stop listening for the voice-clip phrase.
+    fn update_voice(&mut self) {
+        self.voice = None; // stops the old listener
+        let c = &self.rec.cfg;
+        if c.voice_clip {
+            self.voice = voice::VoiceClip::start(&c.voice_phrase, &c.voice_sensitivity);
+        }
+    }
+
     fn apply_settings(&mut self, n: Config) {
         log(&format!("settings saved (replay {} s, {} fps, {} Mbps, theme {})", n.replay_seconds, n.fps, n.bitrate_mbps, n.theme));
         let pipeline = n.pipeline_key() != self.rec.cfg.pipeline_key();
@@ -375,7 +391,12 @@ impl App {
         n.replay_enabled = self.rec.cfg.replay_enabled;
         n.save();
         self.audio.apply(&n);
+        let voice_changed = (n.voice_clip, &n.voice_phrase, &n.voice_sensitivity)
+            != (self.rec.cfg.voice_clip, &self.rec.cfg.voice_phrase, &self.rec.cfg.voice_sensitivity);
         self.rec.cfg = n;
+        if voice_changed {
+            self.update_voice();
+        }
         if pipeline {
             self.rec.stop_recording();
             self.rec.initialize();
@@ -497,6 +518,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 Event::ApplySettings(c) => {
                     with_app(|a| a.apply_settings(*c));
+                }
+                Event::VoiceClip => {
+                    with_app(|a| {
+                        // one phrase = one clip, even if it is recognized twice
+                        let now = std::time::Instant::now();
+                        if a.last_voice.is_some_and(|t| now - t < std::time::Duration::from_secs(3)) {
+                            return;
+                        }
+                        a.last_voice = Some(now);
+                        if a.rec.running() {
+                            a.rec.save_replay();
+                        } else {
+                            a.notify("Heard your voice clip phrase, but instant replay is off.", true, None);
+                        }
+                        a.refresh();
+                    });
                 }
                 Event::SettingsClosed => {
                     with_app(|a| {

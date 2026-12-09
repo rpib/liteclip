@@ -54,6 +54,9 @@ const ID_SOUNDS: i32 = 135;
 const ID_AUTOSTART: i32 = 136;
 const ID_FFMPEG: i32 = 137;
 const ID_THEME: i32 = 138;
+const ID_VOICE: i32 = 140;
+const ID_PHRASE: i32 = 141;
+const ID_VOICESENS: i32 = 142;
 const ID_HINT: i32 = 900;
 const ID_STATUS: i32 = 901;
 const TIMER_STATUS: usize = 1;
@@ -304,7 +307,7 @@ fn opts(xs: &[(&str, &str)]) -> Vec<(String, String)> {
 pub fn open(cfg: Config, _det: Option<Detect>, encoder_info: String) {
     unsafe {
         let dpi = GetDpiForSystem() as i32;
-        let (cw, ch) = (930, 560);
+        let (cw, ch) = (930, 650);
         let mut rc = RECT { left: 0, top: 0, right: cw * dpi / 96, bottom: ch * dpi / 96 };
         let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let _ = AdjustWindowRectEx(&mut rc, style, false, WINDOW_EX_STYLE(0));
@@ -393,9 +396,20 @@ pub fn open(cfg: Config, _det: Option<Detect>, encoder_info: String) {
         b.label("Theme", rx, row(15), 170);
         b.combo(ID_THEME, &opts(&[("System default", "system"), ("Light", "light"), ("Dark", "dark")]), &c.theme, rcx, row(15), rw);
 
-        b.ctl(w!("STATIC"), "", WINDOW_STYLE(0x2 /* SS_RIGHT */), WINDOW_EX_STYLE(0), cw - 420, row(16) + 2, 210, 20, ID_STATUS);
-        b.ctl(w!("BUTTON"), "Save", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), WINDOW_EX_STYLE(0), cw - 200, row(16) - 4, 90, 28, ID_SAVE);
-        b.ctl(w!("BUTTON"), "Close", WS_TABSTOP, WINDOW_EX_STYLE(0), cw - 100, row(16) - 4, 84, 28, ID_CANCEL);
+        // ----- voice clip (both columns) -----
+        b.header("Voice clip", lx, row(16) - 6);
+        b.hint("Uses your Windows default microphone. Works offline.", rx, row(16) - 4, 430);
+        b.check(ID_VOICE, "Save a clip when I say my phrase", c.voice_clip, lx, row(17));
+        b.label("Phrase", lx, row(18), 180);
+        b.edit(ID_PHRASE, &c.voice_phrase, cx, row(18), cwid, false);
+        b.label("Sensitivity", rx, row(17), 170);
+        b.combo(ID_VOICESENS, &opts(&[("Relaxed (strong accent, quiet mic)", "relaxed"), ("Normal", "normal"),
+            ("Strict (fewer accidental clips)", "strict")]), &c.voice_sensitivity, rcx, row(17), rw);
+        b.hint("Write it how it sounds, e.g. \"light clip that\". Commas = more phrases.", rx, row(18), 430);
+
+        b.ctl(w!("STATIC"), "", WINDOW_STYLE(0x2 /* SS_RIGHT */), WINDOW_EX_STYLE(0), cw - 420, row(19) + 2, 210, 20, ID_STATUS);
+        b.ctl(w!("BUTTON"), "Save", WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), WINDOW_EX_STYLE(0), cw - 200, row(19) - 4, 90, 28, ID_SAVE);
+        b.ctl(w!("BUTTON"), "Close", WS_TABSTOP, WINDOW_EX_STYLE(0), cw - 100, row(19) - 4, 84, 28, ID_CANCEL);
 
         let combos = std::mem::take(&mut b.combos);
         let dark = theme::is_dark(&cfg.theme);
@@ -483,6 +497,12 @@ unsafe fn collect(st: &State) -> Result<Config, String> {
     c.sounds = checked(h, ID_SOUNDS);
     c.ffmpeg_path = text(h, ID_FFMPEG);
     c.theme = combo_val(st, ID_THEME);
+    c.voice_clip = checked(h, ID_VOICE);
+    c.voice_phrase = text(h, ID_PHRASE).trim().to_string();
+    if c.voice_clip && crate::voice::phrases(&c.voice_phrase).is_empty() {
+        return Err("Type the phrase that should save a clip.".into());
+    }
+    c.voice_sensitivity = combo_val(st, ID_VOICESENS);
     Ok(c)
 }
 

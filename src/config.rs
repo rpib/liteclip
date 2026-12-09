@@ -38,6 +38,11 @@ pub struct Config {
     pub sounds: bool,
     pub ffmpeg_path: String,
     pub theme: String, // system, light, dark
+    /// say a phrase to save the replay
+    pub voice_clip: bool,
+    /// the phrase(s), comma separated
+    pub voice_phrase: String,
+    pub voice_sensitivity: String, // strict, normal, relaxed
 }
 
 impl Default for Config {
@@ -71,6 +76,9 @@ impl Default for Config {
             sounds: true,
             ffmpeg_path: String::new(),
             theme: "system".into(),
+            voice_clip: false,
+            voice_phrase: "LiteClip that".into(),
+            voice_sensitivity: "normal".into(),
         }
     }
 }

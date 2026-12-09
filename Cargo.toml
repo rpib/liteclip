@@ -1,6 +1,6 @@
 [package]
 name = "liteclip"
-version = "1.4.1"
+version = "1.5.0"
 edition = "2021"
 
 [dependencies]
@@ -13,6 +13,8 @@ windows-core = "0.101.0"
 [dependencies.windows]
 version = "0.101.0"
 features = [
+    "Foundation_Collections",
+    "Media_SpeechRecognition",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Devices_FunctionDiscovery",
