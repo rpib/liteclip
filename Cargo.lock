@@ -63,7 +63,7 @@ checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "liteclip"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "jpeg-encoder",
  "png",

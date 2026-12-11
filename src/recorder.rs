@@ -1,4 +1,4 @@
-//! One FFmpeg process: GPU desktop capture (ddagrab) -> hardware encoder -> rolling 2 s
+﻿//! One FFmpeg process: GPU desktop capture (ddagrab) -> hardware encoder -> rolling 2 s
 //! .ts chunks on disk. Instant replay = stream-copy the last N chunks into an MP4.
 //! Recording = keep the chunks from start to stop. All methods run on the UI thread;
 //! slow work (detection, saving) runs on background threads and reports via `post`.
@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::audio::{raise_thread_priority, AudioEngine};
 use crate::config::Config;
 use crate::display::{self, Output};
-use crate::util::{find_tool, foreground_name, log, now_stamp, run, BELOW_NORMAL_PRIORITY, CREATE_NO_WINDOW};
+use crate::util::{find_tool, find_voice_root, foreground_name, log, now_stamp, run, BELOW_NORMAL_PRIORITY, CREATE_NO_WINDOW};
 use crate::{post, Event};
 
 const SEG: u32 = 2; // seconds per chunk
@@ -82,10 +82,24 @@ pub struct Recorder {
     switch_votes: u32,
     /// last app seen fullscreen, for naming clips saved from the desktop
     last_game: String,
-    /// Timeline origin (wall clock µs). Kept across FFmpeg restarts with identical settings,
+    /// Timeline origin (wall clock Âµs). Kept across FFmpeg restarts with identical settings,
     /// so chunks from before a restart (alt-tab out of an exclusive-fullscreen game) stay usable.
     base_us: i64,
     base_key: String,
+    /// Capture with Windows Graphics Capture (gfxcapture) instead of Desktop Duplication.
+    /// Used while a game keeps taking the display away from Desktop Duplication (ACCESS_LOST).
+    wgc: bool,
+    /// recent Desktop Duplication ACCESS_LOST exits
+    lost: Vec<Instant>,
+    /// ticks in a row with no fullscreen game while on gfxcapture
+    wgc_idle: u32,
+    /// exe name (without .exe) of the game that needed Graphics Capture
+    wgc_game: String,
+}
+
+/// Desktop Duplication lost the screen (DXGI_ERROR_ACCESS_LOST): a fullscreen game took it over.
+fn access_lost(err: &str) -> bool {
+    err.contains("887a0026")
 }
 
 fn notify(msg: impl Into<String>, error: bool) {
@@ -114,6 +128,10 @@ impl Recorder {
             last_game: String::new(),
             base_us: 0,
             base_key: String::new(),
+            wgc: false,
+            lost: Vec::new(),
+            wgc_idle: 0,
+            wgc_game: String::new(),
         }
     }
 
@@ -174,6 +192,9 @@ impl Recorder {
             self.start_ffmpeg();
         } else if !want && self.running() && self.saving.load(Ordering::SeqCst) == 0 {
             self.stop_ffmpeg();
+            // instant replay turned off: the next start begins a fresh buffer, so a clip never
+            // joins old footage from before the pause (it showed up as a long freeze)
+            self.base_key.clear();
         }
     }
 
@@ -195,7 +216,7 @@ impl Recorder {
         }
     }
 
-    /// Timestamps are wall-clock µs since `base_us`. Video frames get their capture time;
+    /// Timestamps are wall-clock Âµs since `base_us`. Video frames get their capture time;
     /// the mixer writes audio sample n at anchor + n/48000 (`anchor_us` = this FFmpeg launch),
     /// so both tracks share one timeline (no drift, no offset), also across restarts.
     fn build_args(&self, pipe_name: &str, start: i64, base_us: i64, anchor_us: i64) -> Vec<String> {
@@ -205,7 +226,11 @@ impl Recorder {
         let fps = self.eff_fps();
         let (tw, th) = self.target();
         let scale = tw > 0;
-        let mut vf = format!("ddagrab=output_idx={out_idx}:framerate={fps}:draw_mouse={}", c.show_cursor as u8);
+        let mut vf = match &self.cur_out {
+            // Windows Graphics Capture: keeps working when a fullscreen game takes over the display
+            Some(o) if self.wgc => format!("gfxcapture=hmonitor={}:max_framerate={fps}:capture_cursor={}", o.hmon, c.show_cursor as u8),
+            _ => format!("ddagrab=output_idx={out_idx}:framerate={fps}:draw_mouse={}", c.show_cursor as u8),
+        };
         // Map the grabber's clock onto the wall clock. A frame reaches this filter a little after
         // it was captured (a lot for the first frames, while the encoder starts up), so the offset
         // is the smallest (wall clock - frame time) seen during the first 2 s.
@@ -312,9 +337,9 @@ impl Recorder {
         let key = format!("{}|{:?}|{}|{:?}", self.cfg.pipeline_key(), self.cur_out.as_ref().map(|o| (o.idx, o.w, o.h)), self.eff_fps(), self.target());
         let fresh = key != self.base_key || now_us - self.base_us > 12 * 3600 * 1_000_000 || self.base_us == 0;
         if fresh {
-            if self.recording {
+            if self.recording && self.rec_start != i64::MAX {
                 // picture size changed mid-recording: finish this part, continue in a new file
-                if let Some(&(cur, _)) = self.segments(false).last() {
+                if let Some(&(cur, _)) = self.segments(false).last().filter(|s| s.0 >= self.rec_start) {
                     let out = self.output_path(&self.rec_game.clone(), "Recording");
                     self.remux(self.rec_start, cur, out, "Recording saved");
                 }
@@ -453,11 +478,33 @@ impl Recorder {
             log(&format!("ffmpeg exited ({code}): {err}"));
             // a recording keeps going: the restarted capture continues the same timeline
             self.stop_ffmpeg();
-            self.crashes.push(Instant::now());
+            if !self.wgc && access_lost(&err) {
+                self.lost.push(Instant::now());
+                self.lost.retain(|t| t.elapsed() < Duration::from_secs(60));
+            }
+            if !self.wgc && self.lost.len() >= 2 {
+                // a game keeps taking the display (exclusive fullscreen, display mode changes):
+                // switch to Windows Graphics Capture until it is gone - no error for the user
+                log(&format!("{} keeps taking over the display - switching to Windows Graphics Capture", self.last_game));
+                self.wgc = true;
+                self.wgc_idle = 0;
+                // the game in front (its exe name): stay on Graphics Capture while it runs
+                let g = foreground_name();
+                self.wgc_game = if g == "Desktop" || g.eq_ignore_ascii_case("LiteClip") { String::new() } else { g };
+                self.lost.clear();
+                self.crashes.clear();
+            } else {
+                self.crashes.push(Instant::now());
+            }
             self.crashes.retain(|t| t.elapsed() < Duration::from_secs(60));
             if self.crashes.len() >= 4 {
                 // keep trying (a game may hold the display for a while), but slowly
                 self.crashes.clear();
+                if self.wgc {
+                    // Graphics Capture doesn't work here either: back to Desktop Duplication
+                    self.wgc = false;
+                    log("Windows Graphics Capture failing - back to Desktop Duplication");
+                }
                 self.retry_at = Some(Instant::now() + Duration::from_secs(10));
                 let short: String = err.chars().take(160).collect();
                 notify(format!("Capture interrupted, retrying in 10 s. ({short})"), true);
@@ -479,6 +526,29 @@ impl Recorder {
             (Some((hm, _)), Some(cur)) => *hm != cur.hmon && display::outputs().iter().any(|o| o.hmon == *hm),
             _ => false,
         };
+        // On Graphics Capture: go back to the lighter Desktop Duplication once the game that needed
+        // it has closed (alt-tabbing out doesn't count: the game would take the display again), or
+        // if we don't know the game, once nothing has been fullscreen for 30 s. Checked every 5 s;
+        // never in the middle of a recording or a save.
+        if self.wgc {
+            self.wgc_idle += 1;
+            let gone = if self.wgc_idle % 5 != 0 {
+                false
+            } else if !self.wgc_game.is_empty() {
+                find_voice_root(std::slice::from_ref(&self.wgc_game)).is_none()
+            } else {
+                fs.is_none() && self.wgc_idle >= 30
+            };
+            if fs.is_some() && self.wgc_game.is_empty() {
+                self.wgc_idle = 0;
+            }
+            if gone && self.running() && !self.recording && self.saving.load(Ordering::SeqCst) == 0 {
+                log(&format!("{} closed - back to Desktop Duplication", if self.wgc_game.is_empty() { "fullscreen game" } else { &self.wgc_game }));
+                self.wgc = false;
+                self.stop_ffmpeg();
+                self.start_ffmpeg();
+            }
+        }
         if self.cfg.monitor < 0 && self.running() && wants_other && !self.recording && self.saving.load(Ordering::SeqCst) == 0 {
             self.switch_votes += 1;
             if self.switch_votes >= 2 {
@@ -537,6 +607,8 @@ impl Recorder {
         }
         self.recording = true;
         self.rec_game = self.game_name();
+        // not started yet: a capture (re)start right now must not save a "previous part"
+        self.rec_start = i64::MAX;
         if !self.running() {
             self.failed = false;
             self.retry_at = None;
@@ -925,6 +997,19 @@ mod tests {
         assert_eq!(a.matches("-filter_complex").count(), 2, "audio must not share the grabber graph");
         assert!(a.contains("-g 288"));
         assert!(!a.contains("-f lavfi"));
+    }
+
+    #[test]
+    fn graphics_capture_fallback() {
+        let mut r = Recorder::new(Config::default(), AudioEngineStub::make());
+        r.det = Some(Detect { vendor: "nvenc".into(), ..Default::default() });
+        r.cur_out = Some(Output { idx: 0, hmon: 65537, w: 2560, h: 1440, refresh: 165, ..Default::default() });
+        r.wgc = true;
+        let a = r.build_args("p", 0, 0, 0).join(" ");
+        assert!(a.contains("gfxcapture=hmonitor=65537:max_framerate=60:capture_cursor=1,settb=1/90000"), "{a}");
+        assert!(!a.contains("ddagrab"), "{a}");
+        assert!(access_lost("AcquireNextFrame failed: 887a0026 | Error"));
+        assert!(!access_lost("video capture stalled"));
     }
 
     struct AudioEngineStub;

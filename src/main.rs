@@ -119,6 +119,7 @@ fn main() {
         )
         .unwrap();
         MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        listen_raw_keyboard(hwnd);
 
         // First launch ever: show Settings once so a new user sees the app is running.
         // The defaults are saved right away, so later launches (e.g. at Windows startup) stay in the tray.
@@ -494,6 +495,90 @@ fn open_settings() {
     settings::open(data.0, data.1, data.2);
 }
 
+// ---------- hotkeys ----------
+// Two paths, so hotkeys also work in games that block the normal Windows hotkeys while they are
+// in front (raw-input games, e.g. CryEngine titles): RegisterHotKey (WM_HOTKEY) and a raw
+// keyboard listener (WM_INPUT, RIDEV_INPUTSINK). One key press fires once, whichever comes first.
+
+thread_local! {
+    static LAST_FIRE: RefCell<[Option<std::time::Instant>; 5]> = const { RefCell::new([None; 5]) };
+    static KEYS_DOWN: RefCell<[bool; 256]> = const { RefCell::new([false; 256]) };
+}
+
+/// Listen to the keyboard in the background (raw input). Costs nothing until a key is pressed.
+fn listen_raw_keyboard(hwnd: HWND) {
+    use windows::Win32::UI::Input::*;
+    let dev = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
+    if let Err(e) = unsafe { RegisterRawInputDevices(&[dev], std::mem::size_of::<RAWINPUTDEVICE>() as u32) } {
+        log(&format!("raw keyboard input unavailable: {e}"));
+    }
+}
+
+fn fire_hotkey(id: u32) {
+    if !(1..=4).contains(&id) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let dup = LAST_FIRE.with(|l| {
+        let mut l = l.borrow_mut();
+        let dup = l[id as usize].is_some_and(|t| now - t < std::time::Duration::from_millis(400));
+        if !dup {
+            l[id as usize] = Some(now);
+        }
+        dup
+    });
+    if !dup {
+        with_app(|a| a.command(id));
+    }
+}
+
+/// Raw key press -> hotkey id, if it matches one. Extra modifiers held (e.g. Shift while
+/// sprinting) are allowed; the hotkey needing the most of the held modifiers wins.
+fn match_hotkey(c: &Config, vk: u32, held: u32) -> Option<u32> {
+    [(1, &c.hotkey_save_replay), (2, &c.hotkey_toggle_replay), (3, &c.hotkey_record), (4, &c.hotkey_screenshot)]
+        .into_iter()
+        .filter_map(|(id, s)| parse_hotkey(s).map(|(m, k)| (id, m, k)))
+        .filter(|&(_, m, k)| k == vk && m & held == m)
+        .max_by_key(|&(_, m, _)| m.count_ones())
+        .map(|(id, _, _)| id)
+}
+
+unsafe fn raw_key(lp: LPARAM) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+    use windows::Win32::UI::Input::*;
+    let mut ri = RAWINPUT::default();
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let n = GetRawInputData(HRAWINPUT(lp.0 as _), RID_INPUT, Some(&mut ri as *mut _ as *mut _), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32);
+    if n == u32::MAX || ri.header.dwType != RIM_TYPEKEYBOARD.0 {
+        return;
+    }
+    let kb = ri.data.keyboard;
+    let vk = kb.VKey as usize;
+    if vk == 0 || vk >= 255 {
+        return;
+    }
+    let down = kb.Flags & 1 == 0; // RI_KEY_BREAK = key up
+    // only the first "down" of a press (not auto-repeat)
+    let first = KEYS_DOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        let was = k[vk];
+        k[vk] = down;
+        down && !was
+    });
+    if !first || settings::hotkey_box_focused() {
+        return;
+    }
+    let held = |v: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) as u16 & 0x8000 != 0;
+    let mut mods = 0;
+    if held(VK_CONTROL) { mods |= MOD_CONTROL.0; }
+    if held(VK_MENU) { mods |= MOD_ALT.0; }
+    if held(VK_SHIFT) { mods |= MOD_SHIFT.0; }
+    if held(VK_LWIN) || held(VK_RWIN) { mods |= MOD_WIN.0; }
+    if let Some(id) = with_app(|a| match_hotkey(&a.rec.cfg, vk as u32, mods)).flatten() {
+        fire_hotkey(id);
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let tb = *TASKBAR_CREATED.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")));
@@ -546,8 +631,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_HOTKEY => {
-            with_app(|a| a.command(wp.0 as u32));
+            fire_hotkey(wp.0 as u32);
             LRESULT(0)
+        }
+        WM_INPUT => {
+            raw_key(lp);
+            // required: lets Windows free the input data (also for background "sink" input)
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_TIMER => {
             with_app(|a| {
@@ -677,5 +767,33 @@ fn take_screenshot(cfg: &Config) -> Result<(), String> {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT};
+
+    #[test]
+    fn raw_keys_match_hotkeys() {
+        let mut c = Config::default(); // Ctrl+F12 save, Ctrl+F11 toggle, ...
+        let (ctrl, shift) = (MOD_CONTROL.0, MOD_SHIFT.0);
+        assert_eq!(match_hotkey(&c, 0x7B, ctrl), Some(1)); // Ctrl+F12
+        assert_eq!(match_hotkey(&c, 0x7B, ctrl | shift), Some(1)); // still, while sprinting
+        assert_eq!(match_hotkey(&c, 0x7B, 0), None); // F12 alone
+        assert_eq!(match_hotkey(&c, 0x7A, ctrl), Some(2));
+        // numpad keys, no modifiers
+        c.hotkey_save_replay = "Divide".into();
+        c.hotkey_toggle_replay = "Multiply".into();
+        assert_eq!(match_hotkey(&c, 0x6F, 0), Some(1));
+        assert_eq!(match_hotkey(&c, 0x6F, shift), Some(1));
+        assert_eq!(match_hotkey(&c, 0x6A, 0), Some(2));
+        // the more specific hotkey wins
+        c.hotkey_record = "Shift+Divide".into();
+        assert_eq!(match_hotkey(&c, 0x6F, shift), Some(3));
+        assert_eq!(match_hotkey(&c, 0x6F, 0), Some(1));
+        c.hotkey_screenshot = "None".into();
+        assert_eq!(match_hotkey(&c, 0x41, 0), None);
     }
 }

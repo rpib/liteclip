@@ -40,7 +40,8 @@ You can rebind them in Settings.
 - **Instant replay**: always keeps the last 2 minutes (you can change it). One key saves it.
 - **Voice clip**: say your phrase (like *"LiteClip that"*) and it saves the replay, hands-free.
 - **Recording and screenshots**: one key each.
-- **Follows your game** across multiple monitors.
+- **Follows your game** across multiple monitors, and keeps recording in games that take over the display (it switches to Windows Graphics Capture by itself).
+- **Hotkeys work in every game**, also games that block normal Windows hotkeys (e.g. CryEngine titles like Sniper Ghost Warrior).
 - **High frame rates**: up to your monitor's refresh rate.
 - **4 audio tracks per clip**: mix, game, microphone, and Discord voice chat.
 - **Mic auto level**, light/dark mode, standard Windows sounds.
