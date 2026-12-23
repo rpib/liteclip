@@ -6,6 +6,7 @@ mod display;
 mod recorder;
 mod settings;
 mod theme;
+mod toast;
 mod util;
 mod voice;
 
@@ -38,6 +39,8 @@ const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 pub enum Event {
     Notify { msg: String, error: bool, file: Option<PathBuf> },
     DetectDone(u64, Option<recorder::Detect>),
+    /// a replay or recording is on disk (`what` = "Replay saved" / "Recording saved")
+    Saved { what: &'static str, file: PathBuf },
     SaveDone,
     ApplySettings(Box<Config>),
     SettingsClosed,
@@ -113,6 +116,7 @@ fn main() {
         };
         RegisterClassExW(&wc);
         settings::register_class(hinst);
+        toast::register_class(hinst);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0), w!("LiteClipMain"), w!("LiteClip"), WINDOW_STYLE(0),
             0, 0, 0, 0, None, None, Some(hinst), None,
@@ -301,13 +305,47 @@ impl App {
                 "ok"
             });
         }
-        // No pop-up over a fullscreen game: it can knock an exclusive-fullscreen game out of
-        // its mode, which breaks the screen capture. The chime is enough there.
+        // Errors on the desktop: a Windows notification, it stays readable afterwards.
+        // Everything else: our own toast, which is instant and also works over a game.
         let in_game = display::fullscreen_app().is_some();
-        if (c.notifications || error) && !in_game {
+        if error && !in_game {
+            toast::hide(); // e.g. "Saving..." of the clip that just failed
             self.balloon(msg, error);
+        } else if c.notifications || error {
+            let (title, detail) = msg.split_once(": ").unwrap_or((msg, "LiteClip"));
+            toast::show(title, detail, if error { toast::Kind::Error } else { toast::Kind::Done }, in_game);
         }
         self.refresh();
+    }
+
+    /// Confirm a key press right away (sound + toast). Writing the clip to disk takes a few
+    /// seconds; waiting for that made it feel like the key press was missed.
+    fn confirm(&self, title: &str) {
+        let c = &self.rec.cfg;
+        if c.sounds {
+            beep("ok");
+        }
+        if c.notifications {
+            toast::show(title, "Saving...", toast::Kind::Busy, display::fullscreen_app().is_some());
+        }
+        log(title);
+    }
+
+    fn save_clip(&mut self) {
+        if self.rec.replay_ready() {
+            self.confirm("Clip captured");
+        }
+        self.rec.save_replay();
+    }
+
+    /// The file is on disk: no second sound, the key press was already confirmed.
+    fn saved(&mut self, what: &str, file: PathBuf) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        log(&format!("{what}: {name}"));
+        self.last_file = Some(file);
+        if self.rec.cfg.notifications {
+            toast::show(what, &name, toast::Kind::Done, display::fullscreen_app().is_some());
+        }
     }
 
     fn register_hotkeys(&mut self, report: bool) {
@@ -353,12 +391,17 @@ impl App {
 
     fn command(&mut self, id: u32) {
         match id {
-            1 => self.rec.save_replay(),
+            1 => self.save_clip(),
             2 => {
                 let on = !self.rec.cfg.replay_enabled;
                 self.rec.set_replay_enabled(on)
             }
-            3 => self.rec.toggle_recording(),
+            3 => {
+                if self.rec.recording {
+                    self.confirm("Recording stopped");
+                }
+                self.rec.toggle_recording()
+            }
             4 => self.screenshot(),
             5 => {
                 let p = PathBuf::from(&self.rec.cfg.output_folder);
@@ -479,6 +522,16 @@ fn save_pending_settings() {
     }
 }
 
+/// Notification clicked: show the last saved file in Explorer (or the videos folder).
+pub fn open_last_file() {
+    match with_app(|a| a.last_file.clone()).flatten() {
+        Some(p) if p.exists() => open_path(&p, true),
+        _ => {
+            with_app(|a| a.command(5));
+        }
+    }
+}
+
 fn open_settings() {
     // gather data, release the APP borrow, then create the window (it sends messages)
     let Some(data) = with_app(|a| {
@@ -589,6 +642,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Event::Notify { msg, error, file } => {
                     with_app(|a| a.notify(&msg, error, file));
                 }
+                Event::Saved { what, file } => {
+                    with_app(|a| a.saved(what, file));
+                }
                 Event::DetectDone(g, d) => {
                     with_app(|a| {
                         a.rec.detect_done(g, d);
@@ -613,7 +669,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                         a.last_voice = Some(now);
                         if a.rec.running() {
-                            a.rec.save_replay();
+                            a.save_clip();
                         } else {
                             a.notify("Heard your voice clip phrase, but instant replay is off.", true, None);
                         }
@@ -650,15 +706,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             match (lp.0 as u32) & 0xFFFF {
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 WM_LBUTTONDBLCLK => open_settings(),
-                NIN_BALLOONUSERCLICK => {
-                    let f = with_app(|a| a.last_file.clone()).flatten();
-                    match f {
-                        Some(p) if p.exists() => open_path(&p, true),
-                        _ => {
-                            with_app(|a| a.command(5));
-                        }
-                    }
-                }
+                NIN_BALLOONUSERCLICK => open_last_file(),
                 _ => {}
             }
             LRESULT(0)

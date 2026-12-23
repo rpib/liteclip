@@ -29,6 +29,9 @@ pub struct Config {
     pub voice_volume: u32,
     pub voice_apps: String,
     pub audio_offset_ms: i32,
+    /// Clips also get game / mic / voice chat as extra tracks (for editing). Off by default: most
+    /// players play only one track, and Windows' own player picks it more or less at random.
+    pub separate_tracks: bool,
 
     pub output_folder: String,
     pub buffer_folder: String,
@@ -68,6 +71,7 @@ impl Default for Config {
             voice_volume: 100,
             voice_apps: "Discord,DiscordPTB,DiscordCanary".into(),
             audio_offset_ms: 0,
+            separate_tracks: false,
             output_folder: videos_dir().join("LiteClip").to_string_lossy().into(),
             buffer_folder: app_dir().join("buffer").to_string_lossy().into(),
             subfolder_per_game: true,

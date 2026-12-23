@@ -1,6 +1,6 @@
 # LiteClip
 
-**The lightest instant-replay recorder for Windows.** ShadowPlay-style clipping, with no overlay, no account and no bloat. One tiny exe.
+**The lightest instant-replay recorder for Windows.** ShadowPlay-style clipping, with no account and no bloat. One tiny exe.
 
 ## 🎙️ New: Voice clip. Just say it.
 
@@ -43,7 +43,8 @@ You can rebind them in Settings.
 - **Follows your game** across multiple monitors, and keeps recording in games that take over the display (it switches to Windows Graphics Capture by itself).
 - **Hotkeys work in every game**, also games that block normal Windows hotkeys (e.g. CryEngine titles like Sniper Ghost Warrior).
 - **High frame rates**: up to your monitor's refresh rate.
-- **4 audio tracks per clip**: mix, game, microphone, and Discord voice chat.
+- **Instant confirmation**: a sound and a small on-screen note the moment you press the key, also in borderless games. It never shows up in the clip.
+- **Game, microphone and Discord in every clip**, mixed into one track so every player plays all of it. For editing, turn on **Extra tracks** in Settings to also get game, mic and voice chat as separate tracks.
 - **Mic auto level**, light/dark mode, standard Windows sounds.
 - Lives in the tray. Your settings are saved automatically.
 
@@ -65,7 +66,7 @@ Clips are saved to `Videos\LiteClip\<game>\`. Settings and the log are in `%LOCA
 
 - Capture and encoding run on the GPU, so the CPU stays idle.
 - The replay buffer is short chunks on disk, not RAM.
-- Saving a clip copies the video as-is with no re-encode, so a 2-minute clip saves in about 2 seconds.
+- Saving a clip copies the video as-is with no re-encode, so a 2-minute clip is on disk a few seconds after you press the key.
 - If LiteClip crashes, Windows cleans up FFmpeg, so nothing is left running.
 
 ## Tips

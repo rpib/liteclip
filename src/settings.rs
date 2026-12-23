@@ -45,6 +45,7 @@ const ID_VOICEVOL: i32 = 123;
 const ID_VOICEAPPS: i32 = 124;
 const ID_OFFSET: i32 = 125;
 const ID_MICAUTO: i32 = 126;
+const ID_TRACKS: i32 = 127;
 const ID_FOLDER: i32 = 130;
 const ID_BROWSE: i32 = 131;
 const ID_PERGAME: i32 = 132;
@@ -364,7 +365,7 @@ pub fn open(cfg: Config, _det: Option<Detect>, encoder_info: String) {
 
         // ----- right column -----
         let (rx, rcx, rw) = (470, 650, 260);
-        b.header("Audio  (4 tracks: Mix, Desktop/Game, Mic, Voice chat)", rx, row(0));
+        b.header("Audio", rx, row(0));
         b.label("Microphone", rx, row(1), 170);
         let mut mics = opts(&[("Windows default", ""), ("None (no mic)", "none")]);
         mics.extend(crate::audio::list_capture_devices().into_iter().map(|(id, name)| (name, id)));
@@ -380,6 +381,7 @@ pub fn open(cfg: Config, _det: Option<Detect>, encoder_info: String) {
         b.edit(ID_VOICEAPPS, &c.voice_apps, rcx, row(5), rw, false);
         b.label("Audio sync offset (ms)", rx, row(6), 170);
         b.edit(ID_OFFSET, &c.audio_offset_ms.to_string(), rcx, row(6), 90, false);
+        b.check(ID_TRACKS, "Extra tracks (for editing)", c.separate_tracks, rcx + 100, row(6));
 
         b.header("Saving", rx, row(7) - 6);
         b.label("Save folder", rx, row(8), 170);
@@ -482,6 +484,7 @@ unsafe fn collect(st: &State) -> Result<Config, String> {
     c.mic_device_id = combo_val(st, ID_MIC);
     c.mic_volume = num(&text(h, ID_MICVOL), c.mic_volume).min(400);
     c.mic_auto_level = checked(h, ID_MICAUTO);
+    c.separate_tracks = checked(h, ID_TRACKS);
     c.game_volume = num(&text(h, ID_GAMEVOL), c.game_volume).min(400);
     c.voice_volume = num(&text(h, ID_VOICEVOL), c.voice_volume).min(400);
     c.voice_apps = text(h, ID_VOICEAPPS);

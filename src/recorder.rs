@@ -585,6 +585,11 @@ impl Recorder {
 
     // ---------- actions ----------
 
+    /// True if a replay can be saved right now (used to confirm the key press at once).
+    pub fn replay_ready(&self) -> bool {
+        self.running() && !self.segments(false).is_empty()
+    }
+
     pub fn save_replay(&mut self) {
         if !self.running() {
             notify("Instant replay is off.", true);
@@ -653,6 +658,7 @@ impl Recorder {
         let ffmpeg = d.ffmpeg.clone();
         let ffprobe = d.ffprobe.clone();
         let buf = PathBuf::from(&self.cfg.buffer_folder);
+        let separate = self.cfg.separate_tracks;
         let saving = self.saving.clone();
         saving.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
@@ -701,7 +707,7 @@ impl Recorder {
                     if safe {
                         cmd.args(["-fflags", "+discardcorrupt", "-err_detect", "ignore_err"]);
                     }
-                    cmd.arg("-copyts").args(&input).args(["-map", "0", "-c", "copy", "-bsf:v", undo_lead.as_str()]);
+                    cmd.arg("-copyts").args(&input).args(track_args(separate)).args(["-c", "copy", "-bsf:v", undo_lead.as_str()]);
                     if let Some(c) = cut {
                         cmd.args(["-af", &format!("atrim=start={c:.6}"), "-c:a", "aac", "-b:a", "160k"]);
                     } else if safe {
@@ -709,13 +715,8 @@ impl Recorder {
                     }
                     cmd.args(["-avoid_negative_ts", "make_zero"]);
                     let mut child = cmd
-                        .args([
-                            "-map_metadata", "-1", "-movflags", "+faststart",
-                            "-metadata:s:a:0", "handler_name=Mix", "-metadata:s:a:1", "handler_name=Desktop/Game",
-                            "-metadata:s:a:2", "handler_name=Microphone", "-metadata:s:a:3", "handler_name=Voice chat",
-                            "-disposition:a:0", "default", "-disposition:a:1", "0",
-                            "-disposition:a:2", "0", "-disposition:a:3", "0",
-                        ])
+                        .args(["-map_metadata", "-1", "-movflags", "+faststart"])
+                        .args(track_names(separate))
                         .arg(&out)
                         .stdin(if mkv { Stdio::null() } else { Stdio::piped() })
                         .stdout(Stdio::null())
@@ -759,11 +760,7 @@ impl Recorder {
                 Ok(())
             })();
             match res {
-                Ok(()) => post(Event::Notify {
-                    msg: format!("{done}: {}", out.file_name().unwrap_or_default().to_string_lossy()),
-                    error: false,
-                    file: Some(out),
-                }),
+                Ok(()) => post(Event::Saved { what: done, file: out }),
                 Err(e) => notify(format!("Saving failed: {e}"), true),
             }
             saving.fetch_sub(1, Ordering::SeqCst);
@@ -779,6 +776,27 @@ impl Recorder {
             std::thread::sleep(Duration::from_millis(50));
         }
         self.stop_ffmpeg();
+    }
+}
+
+/// Which tracks go into a clip. The chunks always hold 4 audio tracks (mix, game, mic, voice chat).
+/// A clip gets only the mix unless the user wants the rest: with several tracks, players play just
+/// one of them, and Windows' player often picked "game only" or "voice chat only" - the clip then
+/// seemed to have lost the other sounds.
+fn track_args(separate: bool) -> &'static [&'static str] {
+    if separate { &["-map", "0"] } else { &["-map", "0:v:0", "-map", "0:a:0"] }
+}
+
+fn track_names(separate: bool) -> &'static [&'static str] {
+    if separate {
+        &[
+            "-metadata:s:a:0", "handler_name=Mix", "-metadata:s:a:1", "handler_name=Desktop/Game",
+            "-metadata:s:a:2", "handler_name=Microphone", "-metadata:s:a:3", "handler_name=Voice chat",
+            "-disposition:a:0", "default", "-disposition:a:1", "0",
+            "-disposition:a:2", "0", "-disposition:a:3", "0",
+        ]
+    } else {
+        &["-metadata:s:a:0", "handler_name=Mix", "-disposition:a:0", "default"]
     }
 }
 
@@ -944,6 +962,17 @@ mod tests {
         let from10: Vec<i64> = list_segments(&dir, 10).iter().map(|s| s.0).collect();
         assert_eq!(from10, vec![10, 100]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clips_have_one_audio_track_unless_asked() {
+        assert!(!Config::default().separate_tracks);
+        assert_eq!(track_args(false), ["-map", "0:v:0", "-map", "0:a:0"]); // a:0 = the full mix
+        assert!(!track_names(false).contains(&"-disposition:a:1")); // FFmpeg errors on a missing stream
+        assert_eq!(track_args(true), ["-map", "0"]);
+        // settings written by an older version have no such field: single track
+        let old: Config = serde_json::from_str(r#"{"ReplaySeconds": 60}"#).unwrap();
+        assert!(!old.separate_tracks && old.replay_seconds == 60);
     }
 
     fn mon(w: u32, h: u32, refresh: u32) -> Option<Output> {
